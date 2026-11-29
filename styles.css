@@ -163,8 +163,6 @@ footer p { margin: 6px 0; }
 .compact .event h4 { font-size:14px; }
 .compact .dub-label { display:none; }
 .compact .day { padding:14px 0; }
-.rating { color:#426482; font-size:11px; font-weight:650; margin:7px 0 0; }
-.compact .rating { display:inline-block; margin-right:12px; }
 
 /* Theme controls and dark palette */
 #theme-toggle { flex-shrink:0; background:#22384e; border-color:#3c5570; color:#e7f3ff; padding:8px 12px; }
@@ -195,6 +193,5 @@ footer p { margin: 6px 0; }
 [data-theme="dark"] .poster { background:linear-gradient(135deg,#21364d,#172638); }
 [data-theme="dark"] .poster-mark { color:#7894b2; }
 [data-theme="dark"] .poster-label { color:#b3c7df; }
-[data-theme="dark"] .rating { color:#a7d5f6; }
 [data-theme="dark"] :is(button,a,input):focus-visible { outline-color:#8bd3ff; }
 @media(max-width:480px) { .brand>span:last-child { display:none; } }

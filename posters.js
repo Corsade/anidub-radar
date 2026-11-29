@@ -1,16 +1,14 @@
 // Only public calendar IDs reach this module. Never pass imported list data here.
-const cache = new Map();
-const queue = [];
 const posterCache = new Map();
 const posterBatch = new Map();
+const jikanCache = new Map();
+const jikanQueue = [];
 const loadedUrls = new Set();
 const POSTER_KEY = 'anidub:posters:v1';
 const POSTER_TTL = 7 * 86400000;
-const SCORE_TTL = 86400000;
 const ANILIST_BATCH_SIZE = 50;
 const ANILIST_QUERY = 'query ($ids: [Int]) { Page(perPage: 50) { media(idMal_in: $ids, type: ANIME) { idMal coverImage { large extraLarge } } } }';
 const saved = new Map();
-const validScore = value => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 10;
 function safeImage(value) {
   try { const url = new URL(value); return url.protocol === 'https:' && ['cdn.myanimelist.net', 's4.anilist.co'].includes(url.hostname) ? url.href : null; }
   catch { return null; }
@@ -20,38 +18,21 @@ try {
   if (Array.isArray(rows)) for (const row of rows.slice(-500)) {
     if (!Array.isArray(row) || !Number.isSafeInteger(row[0]) || row[0] <= 0 || !row[1]) continue;
     const value = row[1], now = Date.now();
-    const imageValid = safeImage(value.url) && Number.isFinite(value.expires) && value.expires > now && value.expires <= now + POSTER_TTL;
-    const ratingValid = value.scoreAvailable !== false && (value.score === null || validScore(value.score)) && Number.isFinite(value.scoreExpires) && value.scoreExpires > now && value.scoreExpires <= now + SCORE_TTL && Number.isFinite(value.checkedAt) && value.checkedAt <= now;
-    if (imageValid || ratingValid) saved.set(row[0], {
-      url:imageValid ? value.url : null, expires:imageValid ? value.expires : 0,
-      scoreAvailable:ratingValid, score:ratingValid ? value.score : null, scoreExpires:ratingValid ? value.scoreExpires : 0,
-      checkedAt:ratingValid ? value.checkedAt : 0,
-      scoredBy:Number.isSafeInteger(value.scoredBy) && value.scoredBy > 0 ? value.scoredBy : null
-    });
+    const url = safeImage(value.url);
+    if (url && Number.isFinite(value.expires) && value.expires > now && value.expires <= now + POSTER_TTL) {
+      saved.set(row[0], {url, expires:value.expires});
+    }
   }
 } catch { /* Storage can be disabled; in-memory caching still works. */ }
 function persist() {
-  for (const [id, entry] of saved) if (Math.max(entry.expires, entry.scoreExpires) <= Date.now()) saved.delete(id);
+  const now = Date.now();
+  for (const [id, entry] of saved) if (entry.expires <= now) saved.delete(id);
   while (saved.size > 500) saved.delete(saved.keys().next().value);
   try { localStorage.setItem(POSTER_KEY, JSON.stringify([...saved])); } catch { /* Best effort. */ }
 }
-function forgetFailed(id, clearPoster, clearRating) {
-  const entry = saved.get(id);
-  if (clearPoster) {
-    posterCache.delete(id);
-    if (entry) { entry.url = null; entry.expires = 0; }
-  }
-  if (clearRating) {
-    cache.delete(id);
-    if (entry) { entry.scoreAvailable = false; entry.score = null; entry.scoredBy = null; entry.scoreExpires = 0; entry.checkedAt = 0; }
-  } else if (clearPoster) {
-    cache.delete(id);
-  }
-  if (entry && !entry.url && !entry.scoreAvailable) saved.delete(id);
-  persist();
+function forgetPoster(id) {
+  saved.delete(id); posterCache.delete(id); jikanCache.delete(id); persist();
 }
-let running = false;
-let pausedUntil = 0;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let anilistRunning = false;
 let anilistPausedUntil = 0;
@@ -104,14 +85,7 @@ async function processPosterBatch() {
     for (const job of jobs) {
       const url = urls.get(job.id) || null;
       job.expires = url ? now + POSTER_TTL : now + 60000;
-      if (url) {
-        const existing = saved.get(job.id);
-        saved.set(job.id, {
-          ...(existing || {scoreAvailable:false, score:null, scoredBy:null, scoreExpires:0, checkedAt:0}),
-          url, expires:now + POSTER_TTL
-        });
-        changed = true;
-      }
+      if (url) { saved.set(job.id, {url, expires:now + POSTER_TTL}); changed = true; }
       job.resolve(url);
     }
     if (changed) persist();
@@ -135,65 +109,55 @@ function getPoster(id, target) {
   }
   return job.promise;
 }
-async function processQueue() {
-  if (running) return;
-  running = true;
-  while (queue.length) {
-    const job = queue.shift();
-    if (!job.targets.some(target => target.isConnected)) { cache.delete(job.id); job.resolve(null); continue; }
-    await delay(Math.max(0, pausedUntil - Date.now()));
-    if (!job.targets.some(target => target.isConnected)) { cache.delete(job.id); job.resolve(null); continue; }
-    pausedUntil = Math.max(pausedUntil, Date.now() + 500);
+let jikanRunning = false;
+let jikanPausedUntil = 0;
+async function processJikanQueue() {
+  if (jikanRunning) return;
+  jikanRunning = true;
+  while (jikanQueue.length) {
+    const job = jikanQueue.shift();
+    if (!job.targets.some(target => target.isConnected && !target.closest('.compact'))) {
+      jikanCache.delete(job.id); job.resolve(null); continue;
+    }
+    await delay(Math.max(0, jikanPausedUntil - Date.now()));
+    if (!job.targets.some(target => target.isConnected && !target.closest('.compact'))) {
+      jikanCache.delete(job.id); job.resolve(null); continue;
+    }
+    jikanPausedUntil = Math.max(jikanPausedUntil, Date.now() + 500);
     const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 10000);
-    const existing = saved.get(job.id);
-    let metadata = existing?.scoreExpires > Date.now() ? {...existing} : null;
+    let url = null;
     try {
-      if (!metadata) {
-        const response = await fetch(`https://api.jikan.moe/v4/anime/${job.id}`, {
-          signal:controller.signal, credentials:'omit', referrerPolicy:'no-referrer'
-        });
-        if (response.status === 429) pausedUntil = Date.now() + 60000;
-        if (response.ok) {
-          const {data} = await response.json();
-          if (Number(data?.mal_id) === job.id) {
-            const now = Date.now();
-            const jikanUrl = safeImage(data.images?.webp?.image_url || data.images?.webp?.large_image_url || data.images?.jpg?.image_url || data.images?.jpg?.large_image_url);
-            metadata = {
-              url:jikanUrl, expires:jikanUrl ? now + POSTER_TTL : 0,
-              scoreAvailable:true, score:validScore(data.score) ? data.score : null,
-              scoredBy:Number.isSafeInteger(data.scored_by) && data.scored_by > 0 ? data.scored_by : null,
-              scoreExpires:now + SCORE_TTL, checkedAt:now
-            };
-          }
+      const response = await fetch(`https://api.jikan.moe/v4/anime/${job.id}`, {
+        signal:controller.signal, credentials:'omit', referrerPolicy:'no-referrer'
+      });
+      if (response.status === 429) jikanPausedUntil = Date.now() + 60000;
+      if (response.ok) {
+        const {data} = await response.json();
+        if (Number(data?.mal_id) === job.id) {
+          url = safeImage(data.images?.webp?.image_url || data.images?.webp?.large_image_url || data.images?.jpg?.image_url || data.images?.jpg?.large_image_url);
         }
       }
-    } catch { /* Artwork and rating failures never block the calendar. */ }
+    } catch { /* Poster fallback failures never block the calendar. */ }
     finally { clearTimeout(timeout); }
-    const latest = saved.get(job.id);
-    if (latest?.url && latest.expires > Date.now()) {
-      metadata = {
-        ...(metadata || {scoreAvailable:false, score:null, scoredBy:null, scoreExpires:0, checkedAt:0}),
-        url:latest.url, expires:latest.expires
-      };
-    }
-    job.expires = metadata?.scoreExpires > Date.now() ? metadata.scoreExpires : Date.now() + 60000;
-    if (metadata) { saved.set(job.id, metadata); persist(); }
-    job.resolve(metadata);
+    const now = Date.now();
+    job.expires = url ? now + POSTER_TTL : now + 60000;
+    if (url) { saved.set(job.id, {url, expires:now + POSTER_TTL}); persist(); }
+    job.resolve(url);
   }
-  running = false;
+  jikanRunning = false;
 }
-function getMetadata(id, target) {
+function getJikanPoster(id, target) {
   const stored = saved.get(id);
-  if (stored?.scoreExpires > Date.now()) return Promise.resolve(stored);
-  let job = cache.get(id);
-  if (job && job.expires < Date.now()) { cache.delete(id); job = null; }
+  if (stored?.url && stored.expires > Date.now()) return Promise.resolve(stored.url);
+  let job = jikanCache.get(id);
+  if (job && job.expires < Date.now()) { jikanCache.delete(id); job = null; }
   if (!job) {
     job = {id, targets:[], expires:Infinity};
-    job.promise = new Promise(resolve => {job.resolve = resolve;});
-    cache.set(id, job); queue.push(job);
+    job.promise = new Promise(resolve => { job.resolve = resolve; });
+    jikanCache.set(id, job); jikanQueue.push(job);
   }
   if (!job.targets.includes(target)) job.targets.push(target);
-  void processQueue();
+  void processJikanQueue();
   return job.promise;
 }
 function loadImage(target, url, id) {
@@ -218,59 +182,28 @@ function loadImage(target, url, id) {
   image.onerror = () => {
     clearTimeout(timeout); image.onload = null; image.onerror = null;
     image.remove(); loadedUrls.delete(url);
-    const entry = saved.get(id);
-    if (entry?.url === url) { entry.url = null; entry.expires = 0; cache.delete(id); posterCache.delete(id); persist(); }
+    if (saved.get(id)?.url === url) forgetPoster(id);
     fail();
   };
   image.src = url; target.append(image);
   if ((image.complete && image.naturalWidth > 0) || loadedUrls.has(url)) finish(true);
 }
 async function loadCard(card) {
-  if (card.dataset.loading === 'true') return;
-  card.dataset.loading = 'true'; card.classList.remove('metadata-failed');
-  const id = Number(card.dataset.malId), rating = card.querySelector('.rating'), poster = card.querySelector('.poster');
-  const stored = saved.get(id);
-  const showPoster = () => !card.closest('.compact');
-  if (!card.dataset.ratingLoaded) rating.textContent = 'MAL score: loading…';
-  let posterReady = poster.classList.contains('has-poster');
-  if (showPoster() && !posterReady && stored?.expires > Date.now() && stored.url) {
-    loadImage(poster, stored.url, id);
-    posterReady = true;
-  }
-  const posterPromise = showPoster() && !posterReady ? getPoster(id, card).then(url => {
-    if (url && card.isConnected && showPoster()) {
-      loadImage(poster, url, id);
-      posterReady = true;
-    }
-    return url;
-  }) : Promise.resolve(null);
-  const metadata = await getMetadata(id, card);
-  if (!card.isConnected) { card.dataset.loading = 'false'; return; }
-  if (metadata && metadata.scoreAvailable !== false) {
-    card.dataset.ratingLoaded = 'true';
-    rating.textContent = metadata.score === null ? 'MAL: not rated yet' : `★ MAL ${metadata.score.toFixed(2)} / 10`;
-    rating.title = `MAL community rating via Jikan. Checked ${new Date(metadata.checkedAt).toLocaleString()}.${metadata.scoredBy ? ` ${metadata.scoredBy.toLocaleString()} ratings.` : ''}`;
-  } else {
-    delete card.dataset.ratingLoaded;
-    card.classList.add('metadata-failed'); rating.textContent = 'MAL score unavailable';
-    rating.title = 'Could not retrieve the community rating. Use Retry artwork & ratings.';
-  }
-  const posterUrl = await posterPromise;
+  if (card.dataset.loading === 'true' || card.closest('.compact')) return;
+  const poster = card.querySelector('.poster');
+  if (poster.classList.contains('has-poster')) return;
+  card.dataset.loading = 'true';
+  const id = Number(card.dataset.malId);
+  let url = await getPoster(id, card);
+  if (!url && card.isConnected && !card.closest('.compact')) url = await getJikanPoster(id, card);
   card.dataset.loading = 'false';
-  if (!card.isConnected) return;
-  if (showPoster() && !posterReady) {
-    const current = saved.get(id);
-    loadImage(poster, posterUrl || metadata?.url || (current?.expires > Date.now() ? current.url : null), id);
-  }
+  if (!card.isConnected || card.closest('.compact')) return;
+  loadImage(poster, url, id);
 }
 export function retryPosters(container) {
-  const cards = [...container.querySelectorAll('.event[data-mal-id]')].filter(card => card.classList.contains('metadata-failed') || card.querySelector('.poster-failed'));
-  for (const card of cards) {
-    const clearPoster = Boolean(card.querySelector('.poster-failed'));
-    const clearRating = card.classList.contains('metadata-failed');
-    if (clearRating) delete card.dataset.ratingLoaded;
-    forgetFailed(Number(card.dataset.malId), clearPoster, clearRating);
-  }
+  if (container.classList.contains('compact')) return;
+  const cards = [...container.querySelectorAll('.event[data-mal-id]')].filter(card => card.querySelector('.poster-failed'));
+  for (const card of cards) forgetPoster(Number(card.dataset.malId));
   for (const card of cards) void loadCard(card);
 }
 const observer = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
@@ -278,13 +211,10 @@ const observer = 'IntersectionObserver' in window ? new IntersectionObserver(ent
 }, {rootMargin:'250px'}) : null;
 export function observePosters(container) {
   observer?.disconnect();
-  const compact = container.classList.contains('compact');
-  const cards = container.querySelectorAll('.event[data-mal-id]');
-  for (const card of cards) {
-    const needsPoster = !compact && !card.querySelector('.poster.has-poster');
-    const needsRating = !card.dataset.ratingLoaded;
-    if (needsPoster) void getPoster(Number(card.dataset.malId), card);
-    if (!needsPoster && !needsRating) continue;
+  if (container.classList.contains('compact')) return;
+  for (const card of container.querySelectorAll('.event[data-mal-id]')) {
+    if (card.querySelector('.poster.has-poster')) continue;
+    void getPoster(Number(card.dataset.malId), card);
     if (observer) observer.observe(card); else void loadCard(card);
   }
 }

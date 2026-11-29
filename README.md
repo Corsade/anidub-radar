@@ -15,7 +15,7 @@ Use the **Dark mode** button in the header to switch themes. The site follows yo
 ## Use the calendar
 
 - Navigate weeks with Previous, Next, or Today. Search titles within the displayed week and active filter.
-- Switch between poster cards and a compact agenda. Compact mode hides posters but loads community ratings for visible anime.
+- Switch between poster cards and a compact agenda (saved on this device). Compact mode hides posters and skips poster lookups.
 - Dates explicitly marked projected by the feed get a separate **Projected** badge. An unmarked date is not a guarantee of release.
 - Import an uncompressed MyAnimeList XML export to unlock Watching, Plan to Watch, and Not in my list. Matching uses numeric MAL IDs, never titles. Unknown totals appear as `?`.
 - Not in my list means a known MAL ID absent from the entire import; completed, dropped, and on-hold anime remain in your list.
@@ -28,13 +28,11 @@ XML is parsed locally and never uploaded, logged, or stored. By default the impo
 
 Do not commit personal XML exports. The repository ignores XML and compressed XML files. Poster lookups use IDs from the public calendar, never XML-only entries or watch progress.
 
-## Posters and community ratings
+## Posters
 
-The AniList-inspired layout batch-loads poster artwork near the viewport via [AniList](https://anilist.co/) (`Page { media(idMal_in: ...) }`, up to 50 public calendar MAL IDs per request, preferring `coverImage.large`), with MyAnimeList via the [Jikan API](https://docs.api.jikan.moe/) (`GET /v4/anime/{malId}`) as fallback. It does not imply affiliation with AniList or MAL.
+The AniList-inspired layout batch-loads poster artwork for the displayed week via [AniList](https://anilist.co/) (`Page { media(idMal_in: ...) }`, up to 50 public calendar MAL IDs per request, preferring `coverImage.large`), with MyAnimeList via the [Jikan API](https://docs.api.jikan.moe/) (`GET /v4/anime/{malId}`) as fallback when AniList misses an ID or is unreachable. It does not imply affiliation with AniList or MAL.
 
-Community ratings load independently in the background from Jikan (`score` and `scored_by`), deduplicated and paced at least 500 ms apart so posters never wait on the rating queue. HTTP 429 pauses the queue for a minute. Pending requests for detached cards are discarded. Cards and compact rows show a labeled score out of 10; a tooltip gives the vote count (when available) and the time Jikan was checked. Ratings are snapshots, not real-time updates: they are cached for one day and Jikan may also cache upstream data. Missing scores show “not rated yet”; network failures show “score unavailable”. This does not read or change your personal XML scores.
-
-Successful poster URLs are cached for seven days in localStorage (`anidub:posters:v1`), capped at 500 entries; blocked storage falls back to memory. These are public artwork URLs, separate from saved personal data. Failed images get placeholders; **Retry artwork & ratings** clears failed lookups and tries again while retaining the request rate limit. Images still require access to the external CDN.
+Successful poster URLs are cached for seven days in localStorage (`anidub:posters:v1`), capped at 500 entries; blocked storage falls back to memory. These are public artwork URLs, separate from saved personal data. Failed images get placeholders; **Retry posters** clears failed lookups and tries again while retaining the request rate limit. Images still require access to the external CDN.
 
 ## Feed behavior
 
@@ -61,12 +59,10 @@ Before publishing JavaScript or CSS changes, run `python tools/version_assets.py
 
 The initial deployed site was verified in Microsoft Edge with the live feed and real posters. The expanded parser and UI integration suites passed locally on September 29, 2026, including viewport widths 320, 390, 768, and 1440 px. Firefox, Safari, and physical devices have not been verified.
 
-Community ratings checks: with the local server running, use `python tests/ratings_checks.py` (Playwright and Edge). Covers numeric scores/vote counts, unrated anime, API errors, scores without images, compact view, duplicate-ID deduplication, persistent caching, and score expiry.
-
 Theme checks: `python tests/theme_checks.py` verifies system preference, theme switching by keyboard, saved choices, blocked storage, compact surfaces, and mobile widths.
 
 ## Poster batching and fallback
 
-Poster artwork is batch-fetched from AniList using exact numeric MAL IDs (`Page(perPage: 50) { media(idMal_in: ...) }`), never matching by title or substituting AniList ratings. If AniList fails or misses an ID, the app falls back to Jikan’s poster URL. Artwork URLs are cached for seven days, and a working cached poster stays visible during upstream outages. AniList batch requests are paced at least 2.1 seconds apart and respect a rate-limit cooldown. A fresh rating with missing artwork does not prevent a poster lookup. Both services receive only public calendar IDs. If neither source provides a usable image, the placeholder and retry control remain available.
+Poster artwork is batch-fetched from AniList using exact numeric MAL IDs (`Page(perPage: 50) { media(idMal_in: ...) }`), never matching by title. If AniList fails or misses an ID, the app falls back to Jikan’s poster URL. Artwork URLs are cached for seven days, and a working cached poster stays visible during upstream outages. AniList batch requests are paced at least 2.1 seconds apart and respect a rate-limit cooldown. Both services receive only public calendar IDs. If neither source provides a usable image, the placeholder and retry control remain available.
 
-Run `python tests/fallback_checks.py` for mocked upstream failures, exact-ID validation, cached fallback reuse, and rating/artwork separation. On September 30, 2026, real fallback images for MAL IDs 61607, 60153, 50607, and 64340 were verified in Edge; Jikan returned 504 for all four at the time.
+Run `python tests/fallback_checks.py` for mocked upstream failures, exact-ID validation, cached fallback reuse, and selective retry. On September 30, 2026, real fallback images for MAL IDs 61607, 60153, 50607, and 64340 were verified in Edge; Jikan returned 504 for all four at the time.

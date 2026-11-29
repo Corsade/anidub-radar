@@ -1,6 +1,6 @@
-import { restoreList, saveList, forgetList, nextForList } from './personal.js?v=8dc6c986893d';
-import { observePosters, retryPosters } from './posters.js?v=8dc6c986893d';
-import { FEED_URL, parseICS, parseMAL, matchesFilter } from './parser.js?v=8dc6c986893d';
+import { restoreList, saveList, forgetList, nextForList } from './personal.js?v=e786ea2dc85f';
+import { observePosters, retryPosters } from './posters.js?v=e786ea2dc85f';
+import { FEED_URL, parseICS, parseMAL, matchesFilter } from './parser.js?v=e786ea2dc85f';
 const $ = id => document.getElementById(id);
 const FEED_KEY = 'anidub:feed:v1';
 const VIEW_KEY = 'anidub:view:v1';
@@ -34,7 +34,7 @@ function buildCard(event) {
   details.append(episode);
   if (event.projected) { const badge = element('span', 'Projected', 'projected'); badge.title = 'The feed marks this date as a projection. It may change.'; details.append(badge); }
   if(event.url) { const link = element('a',event.title + ' ↗'); link.href = event.url; link.setAttribute('aria-label',`${event.title} on MyAnimeList`); title.append(link); } else title.textContent = event.title;
-  details.append(title, element('p', event.malId ? 'MAL score: loading…' : 'MAL score unavailable', 'rating'));
+  details.append(title);
   const entry = list?.get(event.malId);
   if(entry?.status === 'watching') details.append(element('p',`${entry.watched ?? '?'} / ${entry.total || '?'} episodes watched`,'progress'));
   if(!event.malId) details.append(element('small','No MAL ID supplied; cannot match to your list.'));
@@ -53,7 +53,7 @@ function render() {
   $('next-for-me').disabled = !feed || loading;
   if (list) $('clear').hidden = false;
   $('calendar').classList.toggle('compact', view === 'compact');
-  $('retry-posters').hidden = false;
+  $('retry-posters').hidden = view === 'compact';
   $('match-status').textContent = list && feed ? `${new Set(feed.events.filter(event => list.has(event.malId)).map(event => event.malId)).size} of your ${list.size} anime appear in the current feed (all dates).` : list ? 'Load the calendar to check list matches.' : '';
   if (!feed) { observePosters($('calendar')); return; }
   const weekKey = dateKey(week);

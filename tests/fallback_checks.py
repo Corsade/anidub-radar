@@ -21,13 +21,12 @@ with sync_playwright() as p:
   r.fulfill(content_type='application/json',headers={'Access-Control-Allow-Origin':'*'},body=json.dumps({'data':{'Page':{'media':media}}}))
  page.route('https://graphql.anilist.co',fallback)
  page.route('https://s4.anilist.co/**',lambda r:r.fulfill(body=PNG,content_type='image/png'))
- # Reproduce the old cache state: good rating, missing artwork.
+ # Legacy cache entry with missing artwork must still recover from AniList.
  page.add_init_script("if(!sessionStorage.getItem('seeded')) {localStorage.setItem('anidub:posters:v1',JSON.stringify([[222,{url:null,expires:0,score:7.25,scoreExpires:Date.now()+86400000,checkedAt:Date.now(),scoredBy:100}]]));sessionStorage.setItem('seeded','yes');}")
  page.goto('http://localhost:8000/')
  page.locator('.event').first.scroll_into_view_if_needed()
  page.wait_for_function("document.querySelectorAll('.has-poster').length===2 && document.querySelector('.event[data-mal-id=\"333\"] .poster-failed')")
- assert page.locator('.event[data-mal-id="111"] .rating').inner_text()=='MAL score unavailable'
- assert '7.25' in page.locator('.event[data-mal-id="222"] .rating').inner_text()
+ assert page.locator('.rating').count()==0
  assert not page.locator('.event[data-mal-id="333"] .has-poster').count()
  before=calls.count(111)
  page.reload()
@@ -35,9 +34,9 @@ with sync_playwright() as p:
  page.wait_for_function("document.querySelectorAll('.has-poster').length===2")
  assert calls.count(111)==before
  assert any(len(b)==3 for b in batches), batches
- # Retry after Jikan-only failure must keep working cached AniList posters intact.
+ # Retry must keep working cached AniList posters intact.
  page.locator('#retry-posters').click()
  page.wait_for_function("document.querySelectorAll('.has-poster').length===2")
  assert calls.count(111)==before
- print('PASS: batched AniList posters, exact ID enforcement, missing-artwork cache recovery, MAL-only ratings, cached images reused, selective retry')
+ print('PASS: batched AniList posters, exact ID enforcement, missing-artwork cache recovery, no ratings, cached images reused, selective retry')
  b.close()
