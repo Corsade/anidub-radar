@@ -30,9 +30,9 @@ Do not commit personal XML exports. The repository ignores XML and compressed XM
 
 ## Posters and community ratings
 
-The AniList-inspired layout uses images from MyAnimeList via the [Jikan API](https://docs.api.jikan.moe/) (`GET /v4/anime/{malId}`). It does not imply affiliation with AniList or MAL.
+The AniList-inspired layout batch-loads poster artwork near the viewport via [AniList](https://anilist.co/) (`Page { media(idMal_in: ...) }`, up to 50 public calendar MAL IDs per request, preferring `coverImage.large`), with MyAnimeList via the [Jikan API](https://docs.api.jikan.moe/) (`GET /v4/anime/{malId}`) as fallback. It does not imply affiliation with AniList or MAL.
 
-Posters load near the viewport with deduplicated requests spaced at least 1.1 seconds apart. HTTP 429 pauses the queue for a minute. Pending requests for detached cards are discarded. Each metadata lookup also reads MAL’s community `score` and `scored_by` values. Cards and compact rows show a labeled score out of 10; a tooltip gives the vote count (when available) and the time Jikan was checked. Ratings are snapshots, not real-time updates: they are cached for one day and Jikan may also cache upstream data. Missing scores show “not rated yet”; network failures show “score unavailable”. This does not read or change your personal XML scores.
+Community ratings load independently in the background from Jikan (`score` and `scored_by`), deduplicated and paced at least 500 ms apart so posters never wait on the rating queue. HTTP 429 pauses the queue for a minute. Pending requests for detached cards are discarded. Cards and compact rows show a labeled score out of 10; a tooltip gives the vote count (when available) and the time Jikan was checked. Ratings are snapshots, not real-time updates: they are cached for one day and Jikan may also cache upstream data. Missing scores show “not rated yet”; network failures show “score unavailable”. This does not read or change your personal XML scores.
 
 Successful poster URLs are cached for seven days in localStorage (`anidub:posters:v1`), capped at 500 entries; blocked storage falls back to memory. These are public artwork URLs, separate from saved personal data. Failed images get placeholders; **Retry artwork & ratings** clears failed lookups and tries again while retaining the request rate limit. Images still require access to the external CDN.
 
@@ -65,8 +65,8 @@ Community ratings checks: with the local server running, use `python tests/ratin
 
 Theme checks: `python tests/theme_checks.py` verifies system preference, theme switching by keyboard, saved choices, blocked storage, compact surfaces, and mobile widths.
 
-## Poster fallback
+## Poster batching and fallback
 
-If Jikan fails or has no poster, the app looks up AniList’s cover image using the exact numeric MAL ID (`Media(idMal: ...)`). It never matches by title or substitutes AniList ratings. Fallback images are cached for seven days, and a working cached poster stays visible during Jikan outages. AniList requests are paced at least 2.1 seconds apart and respect a rate-limit cooldown. A fresh rating with missing artwork no longer prevents a poster lookup. Both services receive only public calendar IDs. If neither source provides a usable image, the placeholder and retry control remain available.
+Poster artwork is batch-fetched from AniList using exact numeric MAL IDs (`Page(perPage: 50) { media(idMal_in: ...) }`), never matching by title or substituting AniList ratings. If AniList fails or misses an ID, the app falls back to Jikan’s poster URL. Artwork URLs are cached for seven days, and a working cached poster stays visible during upstream outages. AniList batch requests are paced at least 2.1 seconds apart and respect a rate-limit cooldown. A fresh rating with missing artwork does not prevent a poster lookup. Both services receive only public calendar IDs. If neither source provides a usable image, the placeholder and retry control remain available.
 
 Run `python tests/fallback_checks.py` for mocked upstream failures, exact-ID validation, cached fallback reuse, and rating/artwork separation. On September 30, 2026, real fallback images for MAL IDs 61607, 60153, 50607, and 64340 were verified in Edge; Jikan returned 504 for all four at the time.

@@ -11,13 +11,14 @@ with sync_playwright() as p:
  feed='BEGIN:VCALENDAR\n'+''.join(f'BEGIN:VEVENT\nDTSTART;VALUE=DATE:{date.today():%Y%m%d}\nSUMMARY:Fiction {id} - Ep 1\nURL:https://myanimelist.net/anime/{id}\nEND:VEVENT\n' for id in ids)+'END:VCALENDAR'
  page.route('**/anime-dubs.ics',lambda r:r.fulfill(body=feed,content_type='text/calendar'))
  page.route('https://api.jikan.moe/**',lambda r:r.fulfill(status=504,body='{}'))
- calls=[]
+ calls=[]; batches=[]
  def fallback(r):
   if r.request.method=='OPTIONS':
    r.fulfill(status=204,headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'Content-Type'}); return
-  body=r.request.post_data_json; id=body['variables']['id']; calls.append(id)
+  body=r.request.post_data_json; req_ids=body['variables']['ids']; batches.append(req_ids); calls.extend(req_ids)
   assert 'score' not in body['query']
-  r.fulfill(content_type='application/json',headers={'Access-Control-Allow-Origin':'*'},body=json.dumps({'data':{'Media':{'idMal':999 if id==333 else id,'coverImage':{'extraLarge':f'https://s4.anilist.co/file/{id}.png'}}}}))
+  media=[{'idMal':999 if id==333 else id,'coverImage':{'large':f'https://s4.anilist.co/file/{id}.png'}} for id in req_ids]
+  r.fulfill(content_type='application/json',headers={'Access-Control-Allow-Origin':'*'},body=json.dumps({'data':{'Page':{'media':media}}}))
  page.route('https://graphql.anilist.co',fallback)
  page.route('https://s4.anilist.co/**',lambda r:r.fulfill(body=PNG,content_type='image/png'))
  # Reproduce the old cache state: good rating, missing artwork.
@@ -33,5 +34,6 @@ with sync_playwright() as p:
  page.locator('.event').first.scroll_into_view_if_needed()
  page.wait_for_function("document.querySelectorAll('.has-poster').length===2")
  assert calls.count(111)==before
- print('PASS: upstream failure fallback, exact ID enforcement, missing-artwork cache recovery, MAL-only ratings, cached fallback images reused')
+ assert any(len(b)==3 for b in batches), batches
+ print('PASS: batched AniList posters, exact ID enforcement, missing-artwork cache recovery, MAL-only ratings, cached images reused')
  b.close()
