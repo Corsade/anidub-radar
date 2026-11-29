@@ -1,27 +1,63 @@
-import { restoreList, saveList, forgetList, nextForList } from './personal.js?v=fffb7d630848';
-import { observePosters, retryPosters } from './posters.js?v=fffb7d630848';
-import { FEED_URL, parseICS, parseMAL, matchesFilter } from './parser.js?v=fffb7d630848';
+import { restoreList, saveList, forgetList, nextForList } from './personal.js?v=8dc6c986893d';
+import { observePosters, retryPosters } from './posters.js?v=8dc6c986893d';
+import { FEED_URL, parseICS, parseMAL, matchesFilter } from './parser.js?v=8dc6c986893d';
 const $ = id => document.getElementById(id);
+const FEED_KEY = 'anidub:feed:v1';
+const VIEW_KEY = 'anidub:view:v1';
 const dateKey = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const addDays = (d,n) => new Date(d.getFullYear(),d.getMonth(),d.getDate()+n,12);
 let week = addDays(new Date(), -((new Date().getDay()+6)%7));
-let list = null, filter = 'all', feed = null, loading = false, fileVersion = 0, view = 'cards';
+let list = null, filter = 'all', feed = null, feedRaw = null, loading = false, fileVersion = 0, view = 'cards';
+let cardPoolKey = '', cardPool = new Map();
+try { const savedView = localStorage.getItem(VIEW_KEY); if (savedView === 'compact' || savedView === 'cards') view = savedView; } catch { /* Optional. */ }
 try { list = restoreList(); $('remember').checked = list !== null; if (list) $('list-status').textContent = `${list.size} anime restored from this device.`; }
 catch { $('list-status').textContent = 'Saved list could not be read. Import your XML to continue, or clear saved data.'; $('clear').hidden = false; }
+try {
+  const cached = localStorage.getItem(FEED_KEY);
+  if (cached) { const parsed = parseICS(cached); if (parsed.events.length || !parsed.skipped) { feed = parsed; feedRaw = cached; } }
+} catch { try { localStorage.removeItem(FEED_KEY); } catch { /* Optional. */ } }
 const format = (d, options) => d.toLocaleDateString(undefined, options);
 function element(tag, text, className) { const el = document.createElement(tag); el.textContent = text; if(className) el.className = className; return el; }
+function buildCard(event) {
+  const card = element('article','','event'), details = element('div','','event-details'), title = element('h4','');
+  const poster = element(event.url ? 'a' : 'div', '', 'poster');
+  if (event.url) {
+    poster.href = event.url;
+    poster.tabIndex = -1;
+    poster.setAttribute('aria-hidden', 'true');
+  }
+  card.dataset.eventKey = `${event.date}/${event.malId}/${event.episode}`;
+  card.tabIndex = -1;
+  if (event.malId) { poster.dataset.malId = event.malId; card.dataset.malId = event.malId; }
+  poster.append(element('span', '◈', 'poster-mark'), element('span', event.malId ? 'Loading poster…' : 'Poster unavailable', 'poster-label'));
+  const episode = element('span', event.episode ? `EP ${event.episode}` : 'Episode unspecified', 'episode');
+  details.append(episode);
+  if (event.projected) { const badge = element('span', 'Projected', 'projected'); badge.title = 'The feed marks this date as a projection. It may change.'; details.append(badge); }
+  if(event.url) { const link = element('a',event.title + ' ↗'); link.href = event.url; link.setAttribute('aria-label',`${event.title} on MyAnimeList`); title.append(link); } else title.textContent = event.title;
+  details.append(title, element('p', event.malId ? 'MAL score: loading…' : 'MAL score unavailable', 'rating'));
+  const entry = list?.get(event.malId);
+  if(entry?.status === 'watching') details.append(element('p',`${entry.watched ?? '?'} / ${entry.total || '?'} episodes watched`,'progress'));
+  if(!event.malId) details.append(element('small','No MAL ID supplied; cannot match to your list.'));
+  details.append(element('p', 'ENGLISH DUB', 'dub-label'));
+  card.append(poster, details);
+  return card;
+}
+function resetCardPool() { cardPoolKey = ''; cardPool.clear(); }
 function render() {
   $('week-title').textContent = `${format(week,{month:'short',day:'numeric'})} – ${format(addDays(week,6),{month:'short',day:'numeric',year:'numeric'})}`;
-  $('calendar').replaceChildren(); observePosters($('calendar')); $('empty').hidden = true;
+  $('calendar').replaceChildren(); $('empty').hidden = true;
   $('week-count').textContent = '';
   document.querySelectorAll('[data-filter]').forEach(button => { button.hidden = !list && button.dataset.filter !== 'all'; button.setAttribute('aria-pressed', String(button.dataset.filter === filter)); });
+  document.querySelectorAll('[data-view]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.view === view)));
   $('next-for-me').hidden = !list;
   $('next-for-me').disabled = !feed || loading;
   if (list) $('clear').hidden = false;
   $('calendar').classList.toggle('compact', view === 'compact');
   $('retry-posters').hidden = false;
   $('match-status').textContent = list && feed ? `${new Set(feed.events.filter(event => list.has(event.malId)).map(event => event.malId)).size} of your ${list.size} anime appear in the current feed (all dates).` : list ? 'Load the calendar to check list matches.' : '';
-  if (!feed) return;
+  if (!feed) { observePosters($('calendar')); return; }
+  const weekKey = dateKey(week);
+  if (cardPoolKey !== weekKey) { cardPoolKey = weekKey; cardPool.clear(); }
   const query = $('search').value.trim().toLocaleLowerCase();
   const visible = feed.events.filter(event => matchesFilter(event,list,filter) && event.title.toLocaleLowerCase().includes(query));
   let count = 0;
@@ -33,26 +69,11 @@ function render() {
     const cards = element('div','','events');
     const events = visible.filter(event => event.date === key); count += events.length;
     for(const event of events) {
-      const card = element('article','','event'), details = element('div','','event-details'), title = element('h4','');
-      const poster = element(event.url ? 'a' : 'div', '', 'poster');
-      if (event.url) {
-        poster.href = event.url;
-        poster.setAttribute('aria-label', `${event.title} on MyAnimeList`);
-      }
-      card.dataset.eventKey = `${event.date}/${event.malId}/${event.episode}`;
-      card.tabIndex = -1;
-      if (event.malId) { poster.dataset.malId = event.malId; card.dataset.malId = event.malId; }
-      poster.append(element('span', '◈', 'poster-mark'), element('span', event.malId ? 'Loading poster…' : 'Poster unavailable', 'poster-label'));
-      const episode = element('span', event.episode ? `EP ${event.episode}` : 'Episode unspecified', 'episode');
-      details.append(episode);
-      if (event.projected) { const badge = element('span', 'Projected', 'projected'); badge.title = 'The feed marks this date as a projection. It may change.'; details.append(badge); }
-      if(event.url) { const link = element('a',event.title + ' ↗'); link.href = event.url; link.setAttribute('aria-label',`${event.title} on MyAnimeList`); title.append(link); } else title.textContent = event.title;
-      details.append(title, element('p', event.malId ? 'MAL score: loading…' : 'MAL score unavailable', 'rating'));
-      const entry = list?.get(event.malId);
-      if(entry?.status === 'watching') details.append(element('p',`${entry.watched ?? '?'} / ${entry.total || '?'} episodes watched`,'progress'));
-      if(!event.malId) details.append(element('small','No MAL ID supplied; cannot match to your list.'));
-      details.append(element('p', 'ENGLISH DUB', 'dub-label'));
-      card.append(poster, details); cards.append(card);
+      const poolId = `${event.date}/${event.malId}/${event.episode}/${event.title}`;
+      let card = cardPool.get(poolId);
+      if (!card) { card = buildCard(event); cardPool.set(poolId, card); }
+      else card.classList.remove('next-match');
+      cards.append(card);
     }
     if(!events.length) cards.append(element('p','No episodes listed.','no-events'));
     section.append(cards); $('calendar').append(section);
@@ -65,12 +86,16 @@ async function fetchFeed() {
   if(loading) return; loading = true; $('refresh').disabled = true; $('calendar').setAttribute('aria-busy','true');
   $('feed-status').textContent = feed ? 'Refreshing calendar…' : 'Loading the dub calendar…';
   const controller = new AbortController(), timeout = setTimeout(() => controller.abort(),20000);
+  let changed = !feed;
   try {
     const response = await fetch(FEED_URL,{signal:controller.signal,cache:'no-cache'});
     if(!response.ok) throw new Error('Network response failed');
-    const parsed = parseICS(await response.text());
+    const raw = await response.text();
+    const parsed = parseICS(raw);
     if(!parsed.events.length && parsed.skipped) throw new Error('No readable events');
-    feed = parsed;
+    changed = raw !== feedRaw;
+    if (changed) { feed = parsed; feedRaw = raw; resetCardPool(); }
+    try { if (raw.length <= 512 * 1024) localStorage.setItem(FEED_KEY, raw); } catch { /* Best effort. */ }
     $('feed-status').textContent = `Checked ${format(new Date(),{hour:'2-digit',minute:'2-digit'})}${feed.updated ? ` · Source updated ${feed.updated}` : ' · Source update date unavailable'}`;
     const notices = [];
     const sourceDate = Date.parse(feed.updated);
@@ -79,8 +104,8 @@ async function fetchFeed() {
     if(feed.skipped) notices.push(`${feed.skipped} unreadable events were skipped.`);
     $('warning').hidden = !notices.length; $('warning').textContent = notices.join(' ');
   } catch {
-    $('feed-status').textContent = feed ? 'Refresh failed. Showing the last successful fetch from this tab; it may be stale.' : 'Could not load the calendar. Check your connection and retry with Refresh feed. The feed may be unavailable or unreadable.';
-  } finally { clearTimeout(timeout); loading = false; $('refresh').disabled = false; $('calendar').setAttribute('aria-busy','false'); render(); }
+    $('feed-status').textContent = feed ? 'Refresh failed. Showing the last successful fetch from this device; it may be stale.' : 'Could not load the calendar. Check your connection and retry with Refresh feed. The feed may be unavailable or unreadable.';
+  } finally { clearTimeout(timeout); loading = false; $('refresh').disabled = false; $('calendar').setAttribute('aria-busy','false'); if (changed) render(); else $('next-for-me').disabled = !feed; }
 }
 $('previous').onclick = () => { $('next-status').textContent = ''; week = addDays(week,-7); render(); };
 $('next').onclick = () => { $('next-status').textContent = ''; week = addDays(week,7); render(); };
@@ -93,7 +118,7 @@ $('mal-file').onchange = async event => {
   try {
     if(file.size > 20*1024*1024) throw new Error('This file is too large. Choose an uncompressed MAL XML export under 20 MB.');
     const parsed = parseMAL(await file.text()); if(version !== fileVersion) return;
-    list = parsed; filter = 'all'; $('clear').hidden = false;
+    list = parsed; filter = 'all'; $('clear').hidden = false; resetCardPool();
     let saved = '';
     if ($('remember').checked) { try { saveList(list); saved = ' Remembered on this device.'; } catch { saved = ' Could not save this list; it is available in this tab only. Clear saved data to remove any older saved list.'; } }
     $('list-status').textContent = `${list.size} anime loaded. Personal filters are ready${list.size ? '.' : '; this list is empty.'}${saved}`; $('next-status').textContent = ''; render();
@@ -101,7 +126,7 @@ $('mal-file').onchange = async event => {
   finally { if(version === fileVersion) event.target.value = ''; }
 };
 $('clear').onclick = () => {
-  fileVersion++; list = null; filter = 'all'; $('mal-file').value = ''; $('remember').checked = false;
+  fileVersion++; list = null; filter = 'all'; $('mal-file').value = ''; $('remember').checked = false; resetCardPool();
   $('next-status').textContent = '';
   try { forgetList(); $('clear').hidden = true; $('list-status').textContent = 'List cleared and saved list data deleted from this device.'; }
   catch { $('clear').hidden = false; $('list-status').textContent = 'List cleared from this tab, but saved data could not be deleted. Allow browser storage and retry, or clear this site’s data in browser settings.'; }
@@ -118,7 +143,7 @@ $('remember').onchange = () => {
 $('search').oninput = () => { $('next-status').textContent = ''; render(); };
 document.querySelectorAll('[data-view]').forEach(button => button.onclick = () => {
   view = button.dataset.view;
-  document.querySelectorAll('[data-view]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+  try { localStorage.setItem(VIEW_KEY, view); } catch { /* Optional. */ }
   render();
 });
 $('retry-posters').onclick = () => retryPosters($('calendar'));

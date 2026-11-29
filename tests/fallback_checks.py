@@ -35,5 +35,9 @@ with sync_playwright() as p:
  page.wait_for_function("document.querySelectorAll('.has-poster').length===2")
  assert calls.count(111)==before
  assert any(len(b)==3 for b in batches), batches
- print('PASS: batched AniList posters, exact ID enforcement, missing-artwork cache recovery, MAL-only ratings, cached images reused')
+ # Retry after Jikan-only failure must keep working cached AniList posters intact.
+ page.locator('#retry-posters').click()
+ page.wait_for_function("document.querySelectorAll('.has-poster').length===2")
+ assert calls.count(111)==before
+ print('PASS: batched AniList posters, exact ID enforcement, missing-artwork cache recovery, MAL-only ratings, cached images reused, selective retry')
  b.close()

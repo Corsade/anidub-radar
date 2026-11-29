@@ -3,6 +3,7 @@ const cache = new Map();
 const queue = [];
 const posterCache = new Map();
 const posterBatch = new Map();
+const loadedUrls = new Set();
 const POSTER_KEY = 'anidub:posters:v1';
 const POSTER_TTL = 7 * 86400000;
 const SCORE_TTL = 86400000;
@@ -34,7 +35,21 @@ function persist() {
   while (saved.size > 500) saved.delete(saved.keys().next().value);
   try { localStorage.setItem(POSTER_KEY, JSON.stringify([...saved])); } catch { /* Best effort. */ }
 }
-function forgetMetadata(id) { saved.delete(id); cache.delete(id); posterCache.delete(id); persist(); }
+function forgetFailed(id, clearPoster, clearRating) {
+  const entry = saved.get(id);
+  if (clearPoster) {
+    posterCache.delete(id);
+    if (entry) { entry.url = null; entry.expires = 0; }
+  }
+  if (clearRating) {
+    cache.delete(id);
+    if (entry) { entry.scoreAvailable = false; entry.score = null; entry.scoredBy = null; entry.scoreExpires = 0; entry.checkedAt = 0; }
+  } else if (clearPoster) {
+    cache.delete(id);
+  }
+  if (entry && !entry.url && !entry.scoreAvailable) saved.delete(id);
+  persist();
+}
 let running = false;
 let pausedUntil = 0;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -113,7 +128,7 @@ function getPoster(id, target) {
     job.promise = new Promise(resolve => { job.resolve = resolve; });
     posterCache.set(id, job); posterBatch.set(id, job);
   }
-  job.targets.push(target);
+  if (!job.targets.includes(target)) job.targets.push(target);
   if (!anilistScheduled) {
     anilistScheduled = true;
     queueMicrotask(() => { anilistScheduled = false; void processPosterBatch(); });
@@ -177,7 +192,7 @@ function getMetadata(id, target) {
     job.promise = new Promise(resolve => {job.resolve = resolve;});
     cache.set(id, job); queue.push(job);
   }
-  job.targets.push(target);
+  if (!job.targets.includes(target)) job.targets.push(target);
   void processQueue();
   return job.promise;
 }
@@ -191,29 +206,34 @@ function loadImage(target, url, id) {
   target.classList.remove('poster-failed'); target.dataset.loading = 'true';
   const image = new Image();
   image.alt = ''; image.decoding = 'async'; image.referrerPolicy = 'no-referrer';
-  const timeout = setTimeout(() => image.onerror(), 15000);
-  image.onload = () => {
+  const finish = instant => {
     clearTimeout(timeout); image.onload = null; image.onerror = null;
-    target.dataset.loading = 'false'; target.classList.add('has-poster');
+    loadedUrls.add(url);
+    target.dataset.loading = 'false';
+    if (instant) target.classList.add('instant');
+    target.classList.add('has-poster');
   };
+  const timeout = setTimeout(() => image.onerror(), 15000);
+  image.onload = () => finish(false);
   image.onerror = () => {
     clearTimeout(timeout); image.onload = null; image.onerror = null;
-    image.remove();
+    image.remove(); loadedUrls.delete(url);
     const entry = saved.get(id);
     if (entry?.url === url) { entry.url = null; entry.expires = 0; cache.delete(id); posterCache.delete(id); persist(); }
     fail();
   };
   image.src = url; target.append(image);
+  if ((image.complete && image.naturalWidth > 0) || loadedUrls.has(url)) finish(true);
 }
 async function loadCard(card) {
   if (card.dataset.loading === 'true') return;
   card.dataset.loading = 'true'; card.classList.remove('metadata-failed');
   const id = Number(card.dataset.malId), rating = card.querySelector('.rating'), poster = card.querySelector('.poster');
-  rating.textContent = 'MAL score: loading…';
   const stored = saved.get(id);
   const showPoster = () => !card.closest('.compact');
-  let posterReady = false;
-  if (showPoster() && stored?.expires > Date.now() && stored.url) {
+  if (!card.dataset.ratingLoaded) rating.textContent = 'MAL score: loading…';
+  let posterReady = poster.classList.contains('has-poster');
+  if (showPoster() && !posterReady && stored?.expires > Date.now() && stored.url) {
     loadImage(poster, stored.url, id);
     posterReady = true;
   }
@@ -227,9 +247,11 @@ async function loadCard(card) {
   const metadata = await getMetadata(id, card);
   if (!card.isConnected) { card.dataset.loading = 'false'; return; }
   if (metadata && metadata.scoreAvailable !== false) {
+    card.dataset.ratingLoaded = 'true';
     rating.textContent = metadata.score === null ? 'MAL: not rated yet' : `★ MAL ${metadata.score.toFixed(2)} / 10`;
     rating.title = `MAL community rating via Jikan. Checked ${new Date(metadata.checkedAt).toLocaleString()}.${metadata.scoredBy ? ` ${metadata.scoredBy.toLocaleString()} ratings.` : ''}`;
   } else {
+    delete card.dataset.ratingLoaded;
     card.classList.add('metadata-failed'); rating.textContent = 'MAL score unavailable';
     rating.title = 'Could not retrieve the community rating. Use Retry artwork & ratings.';
   }
@@ -243,7 +265,12 @@ async function loadCard(card) {
 }
 export function retryPosters(container) {
   const cards = [...container.querySelectorAll('.event[data-mal-id]')].filter(card => card.classList.contains('metadata-failed') || card.querySelector('.poster-failed'));
-  for (const card of cards) forgetMetadata(Number(card.dataset.malId));
+  for (const card of cards) {
+    const clearPoster = Boolean(card.querySelector('.poster-failed'));
+    const clearRating = card.classList.contains('metadata-failed');
+    if (clearRating) delete card.dataset.ratingLoaded;
+    forgetFailed(Number(card.dataset.malId), clearPoster, clearRating);
+  }
   for (const card of cards) void loadCard(card);
 }
 const observer = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
@@ -251,7 +278,13 @@ const observer = 'IntersectionObserver' in window ? new IntersectionObserver(ent
 }, {rootMargin:'250px'}) : null;
 export function observePosters(container) {
   observer?.disconnect();
-  for (const card of container.querySelectorAll('.event[data-mal-id]')) {
+  const compact = container.classList.contains('compact');
+  const cards = container.querySelectorAll('.event[data-mal-id]');
+  for (const card of cards) {
+    const needsPoster = !compact && !card.querySelector('.poster.has-poster');
+    const needsRating = !card.dataset.ratingLoaded;
+    if (needsPoster) void getPoster(Number(card.dataset.malId), card);
+    if (!needsPoster && !needsRating) continue;
     if (observer) observer.observe(card); else void loadCard(card);
   }
 }

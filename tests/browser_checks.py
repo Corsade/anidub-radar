@@ -82,7 +82,12 @@ with sync_playwright() as p:
     assert page.evaluate("localStorage.getItem('anidub:list:v1')") is None
     page.reload(); ready(page)
     assert not page.locator('#next-for-me').is_visible()
-    print('PASS: opt-in persistence, restoration, minimal stored data, deletion, match count, search, compact mode, next-week jump, projected badge')
+    assert page.locator('[data-view="compact"]').get_attribute('aria-pressed') == 'true'
+    assert not page.locator('.poster').first.is_visible()
+    page.locator('[data-view="cards"]').click()
+    assert page.locator('.poster').first.get_attribute('tabindex') == '-1'
+    assert page.locator('.poster').first.get_attribute('aria-hidden') == 'true'
+    print('PASS: opt-in persistence, view persistence, restoration, minimal stored data, deletion, match count, search, compact mode, next-week jump, projected badge')
     page.locator('.poster').first.scroll_into_view_if_needed()
     page.wait_for_selector('.has-poster')
     before = len(requests)
