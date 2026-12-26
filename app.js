@@ -1,6 +1,7 @@
-import { restoreList, saveList, forgetList, nextForList } from './personal.js?v=e786ea2dc85f';
-import { observePosters, retryPosters } from './posters.js?v=e786ea2dc85f';
-import { FEED_URL, parseICS, parseMAL, matchesFilter } from './parser.js?v=e786ea2dc85f';
+import { restoreList, saveList, forgetList, nextForList } from './personal.js?v=2e998fd5fd4b';
+import { observePosters, retryPosters } from './posters.js?v=2e998fd5fd4b';
+import { applyTitleIds, lookUpTitles } from './titles.js?v=2e998fd5fd4b';
+import { FEED_URL, parseICS, parseMAL, matchesFilter } from './parser.js?v=2e998fd5fd4b';
 const $ = id => document.getElementById(id);
 const FEED_KEY = 'anidub:feed:v1';
 const VIEW_KEY = 'anidub:view:v1';
@@ -14,8 +15,13 @@ try { list = restoreList(); $('remember').checked = list !== null; if (list) $('
 catch { $('list-status').textContent = 'Saved list could not be read. Import your XML to continue, or clear saved data.'; $('clear').hidden = false; }
 try {
   const cached = localStorage.getItem(FEED_KEY);
-  if (cached) { const parsed = parseICS(cached); if (parsed.events.length || !parsed.skipped) { feed = parsed; feedRaw = cached; } }
+  if (cached) { const parsed = readFeed(cached); if (parsed.events.length || !parsed.skipped) { feed = parsed; feedRaw = cached; } }
 } catch { try { localStorage.removeItem(FEED_KEY); } catch { /* Optional. */ } }
+function readFeed(raw) { const parsed = parseICS(raw); applyTitleIds(parsed.events); return parsed; }
+async function findMissingIds(retryMisses = false) {
+  const current = feed;
+  if (current && await lookUpTitles(current.events, retryMisses) && feed === current) render();
+}
 const format = (d, options) => d.toLocaleDateString(undefined, options);
 function element(tag, text, className) { const el = document.createElement(tag); el.textContent = text; if(className) el.className = className; return el; }
 function buildCard(event) {
@@ -37,7 +43,7 @@ function buildCard(event) {
   details.append(title);
   const entry = list?.get(event.malId);
   if(entry?.status === 'watching') details.append(element('p',`${entry.watched ?? '?'} / ${entry.total || '?'} episodes watched`,'progress'));
-  if(!event.malId) details.append(element('small','No MAL ID supplied; cannot match to your list.'));
+  if(!event.malId) details.append(element('small','No MAL ID found; cannot match to your list.'));
   details.append(element('p', 'ENGLISH DUB', 'dub-label'));
   card.append(poster, details);
   return card;
@@ -91,7 +97,7 @@ async function fetchFeed() {
     const response = await fetch(FEED_URL,{signal:controller.signal,cache:'no-cache'});
     if(!response.ok) throw new Error('Network response failed');
     const raw = await response.text();
-    const parsed = parseICS(raw);
+    const parsed = readFeed(raw);
     if(!parsed.events.length && parsed.skipped) throw new Error('No readable events');
     changed = raw !== feedRaw;
     if (changed) { feed = parsed; feedRaw = raw; resetCardPool(); }
@@ -99,13 +105,13 @@ async function fetchFeed() {
     $('feed-status').textContent = `Checked ${format(new Date(),{hour:'2-digit',minute:'2-digit'})}${feed.updated ? ` · Source updated ${feed.updated}` : ' · Source update date unavailable'}`;
     const notices = [];
     const sourceDate = Date.parse(feed.updated);
-    if(!Number.isNaN(sourceDate) && Date.now()-sourceDate > 14*86400000) notices.push('The source is over 14 days old; this schedule may be stale.');
+    if(!Number.isNaN(sourceDate) && Date.now()-sourceDate > 14*86400000) notices.push('The MyAnimeList data behind this feed is over 14 days old; parts of the schedule may be stale.');
     if(feed.events.length && feed.events.at(-1).date < dateKey(new Date())) notices.push('The feed contains no current or future dates and may be stale.');
     if(feed.skipped) notices.push(`${feed.skipped} unreadable events were skipped.`);
     $('warning').hidden = !notices.length; $('warning').textContent = notices.join(' ');
   } catch {
     $('feed-status').textContent = feed ? 'Refresh failed. Showing the last successful fetch from this device; it may be stale.' : 'Could not load the calendar. Check your connection and retry with Refresh feed. The feed may be unavailable or unreadable.';
-  } finally { clearTimeout(timeout); loading = false; $('refresh').disabled = false; $('calendar').setAttribute('aria-busy','false'); if (changed) render(); else $('next-for-me').disabled = !feed; }
+  } finally { clearTimeout(timeout); loading = false; $('refresh').disabled = false; $('calendar').setAttribute('aria-busy','false'); if (changed) render(); else $('next-for-me').disabled = !feed; void findMissingIds(); }
 }
 $('previous').onclick = () => { $('next-status').textContent = ''; week = addDays(week,-7); render(); };
 $('next').onclick = () => { $('next-status').textContent = ''; week = addDays(week,7); render(); };
@@ -146,7 +152,7 @@ document.querySelectorAll('[data-view]').forEach(button => button.onclick = () =
   try { localStorage.setItem(VIEW_KEY, view); } catch { /* Optional. */ }
   render();
 });
-$('retry-posters').onclick = () => retryPosters($('calendar'));
+$('retry-posters').onclick = () => { retryPosters($('calendar')); void findMissingIds(true); };
 $('next-for-me').onclick = () => {
   const event = nextForList(feed?.events || [], list, dateKey(new Date()));
   if (!event) { $('next-status').textContent = 'No upcoming Watching or Plan to Watch episodes in the current feed. Dates beyond its coverage are unknown.'; return; }

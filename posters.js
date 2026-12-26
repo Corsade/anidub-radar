@@ -37,32 +37,36 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let anilistRunning = false;
 let anilistPausedUntil = 0;
 let anilistScheduled = false;
-async function fetchAniListBatch(ids) {
-  const urls = new Map();
-  const wanted = new Set(ids);
-  await delay(Math.max(0, anilistPausedUntil - Date.now()));
-  anilistPausedUntil = Math.max(anilistPausedUntil, Date.now() + 2100);
+// Shared by poster and title lookups so both respect one rate limit. Returns null on any failure.
+export async function anilistRequest(query, variables) {
+  while (anilistPausedUntil > Date.now()) await delay(anilistPausedUntil - Date.now());
+  anilistPausedUntil = Date.now() + 2100;
   const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 10000);
   try {
     const response = await fetch('https://graphql.anilist.co', {
       method:'POST', headers:{'Content-Type':'application/json'}, credentials:'omit', referrerPolicy:'no-referrer', signal:controller.signal,
-      body:JSON.stringify({query:ANILIST_QUERY, variables:{ids}})
+      body:JSON.stringify({query, variables})
     });
     if (response.status === 429) {
       const retry = Number(response.headers.get('Retry-After'));
       anilistPausedUntil = Date.now() + Math.max(60000, Math.min(Number.isFinite(retry) ? retry * 1000 : 60000, 300000));
     }
-    if (!response.ok) return urls;
-    const {data} = await response.json();
-    const media = data?.Page?.media;
-    if (Array.isArray(media)) for (const item of media) {
-      const id = item?.idMal;
-      if (!Number.isSafeInteger(id) || !wanted.has(id) || urls.has(id)) continue;
-      const url = safeImage(item.coverImage?.large) || safeImage(item.coverImage?.extraLarge);
-      if (url) urls.set(id, url);
-    }
-  } catch { /* Poster batch failure falls back to Jikan. */ }
+    if (!response.ok) return null;
+    return (await response.json())?.data || null;
+  } catch { return null; }
   finally { clearTimeout(timeout); }
+}
+async function fetchAniListBatch(ids) {
+  const urls = new Map();
+  const wanted = new Set(ids);
+  // A failed batch returns no URLs and falls back to Jikan.
+  const media = (await anilistRequest(ANILIST_QUERY, {ids}))?.Page?.media;
+  if (Array.isArray(media)) for (const item of media) {
+    const id = item?.idMal;
+    if (!Number.isSafeInteger(id) || !wanted.has(id) || urls.has(id)) continue;
+    const url = safeImage(item.coverImage?.large) || safeImage(item.coverImage?.extraLarge);
+    if (url) urls.set(id, url);
+  }
   return urls;
 }
 async function processPosterBatch() {

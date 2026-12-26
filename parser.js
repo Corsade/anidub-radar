@@ -26,7 +26,7 @@ export function parseICS(text) {
     const key = line.slice(0, colon).split(';')[0].toUpperCase();
     const value = line.slice(colon + 1);
     if (item) item[key] = value;
-    if (key === 'X-WR-CALDESC') updated = unescapeICS(value).match(/Source updated:\s*([^)]*)/i)?.[1] || '';
+    if (key === 'X-WR-CALDESC') updated = unescapeICS(value).match(/(?:Source|MAL) updated:\s*([^)]*)/i)?.[1] || '';
   }
   if (item) throw new Error('Incomplete calendar feed.');
   return { events: events.sort((a,b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title)), skipped, updated };

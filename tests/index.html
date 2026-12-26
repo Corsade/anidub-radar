@@ -1,6 +1,7 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><title>AniDub Radar tests</title><body><pre id="result">Running…</pre><script type="module">
-import {parseICS, parseMAL, matchesFilter} from '../parser.js?v=e786ea2dc85f';
-import {nextForList} from '../personal.js?v=e786ea2dc85f';
+import {parseICS, parseMAL, matchesFilter} from '../parser.js?v=2e998fd5fd4b';
+import {nextForList} from '../personal.js?v=2e998fd5fd4b';
+import {applyTitleIds, pickExactMatch} from '../titles.js?v=2e998fd5fd4b';
 try {
  const assert = (condition,message) => { if(!condition) throw new Error(message); };
  const feed = parseICS('BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20260929\r\nSUMMARY:Fictional Star\\, The\r\n Voyage - Ep 3\r\nURL:https://myanimelist.net/ani\r\n\tme/999001/Fictional\r\nEND:VEVENT\r\nEND:VCALENDAR');
@@ -19,9 +20,21 @@ try {
  assert(!matchesFilter(event,list,'missing'), 'Matched entry is not missing');
  assert(list.get(999001).watched === 2 && list.get(999001).total === 12,'Episode progress');
  assert(matchesFilter({...event,malId:999002},list,'missing'),'Unlisted ID');
+ const source = text => parseICS(`BEGIN:VCALENDAR\nX-WR-CALDESC:${text}\nEND:VCALENDAR`).updated;
+ assert(source('Schedules (Source updated: June 1\\, 2026)') === 'June 1, 2026' && source('Schedules (MAL updated: June 2\\, 2026)') === 'June 2, 2026', 'Read both source date wordings');
+ const events = [{title:'one  piece!',malId:null,url:null},{title:'One Piece',malId:7,url:'kept'},{title:'Fictional Unknown',malId:null,url:null},{title:'!!!',malId:null,url:null}];
+ assert(applyTitleIds(events) && events[0].malId === 21 && events[0].url === 'https://myanimelist.net/anime/21', 'Restore a known ID by title');
+ assert(events[1].malId === 7 && events[1].url === 'kept', 'Never override an ID from the feed');
+ assert(events[2].malId === null && events[3].malId === null, 'Leave unknown titles alone');
+ const show = (idMal, english, year = 2026, synonyms = []) => ({idMal, title:{english, romaji:null}, startDate:{year}, synonyms});
+ assert(pickExactMatch('Fiction: Star', [show(1,'Fiction Star Season 2'), show(2,'FICTION - Star')], 2026) === 2, 'Pick the exact title');
+ assert(pickExactMatch('Fiction Star', [show(1,'Fiction Star Season 2')], 2026) === null, 'Reject another season');
+ assert(pickExactMatch('Fiction Star', [show(1,'Fiction Star',1994), show(2,'Fiction Star (2026)')], 2026) === null, 'Reject the original of a remake');
+ assert(pickExactMatch('Fiction Star', [show(1,'Fiction Star'), show(2,'Fiction Star')], 2026) === null, 'Reject ambiguous titles');
+ assert(pickExactMatch('Fiction Star II', [show(3,'Fiction Star Season 2',2026,['Fiction Star II'])], 2026) === 3, 'Accept an exact synonym');
  let rejected = false; try {parseMAL('<myanimelist><anime></myanimelist>');} catch {rejected = true;}
  assert(rejected,'Reject malformed XML');
- document.getElementById('result').textContent = 'PASS: folded ICS lines, all-day dates, episode summaries, MAL ID extraction, XML matching, progress, malformed XML, projected dates, and next personal episode.';
+ document.getElementById('result').textContent = 'PASS: folded ICS lines, all-day dates, episode summaries, MAL ID extraction, XML matching, progress, malformed XML, projected dates, next personal episode, source date wording, and title-to-ID recovery.';
  document.body.dataset.result = 'pass';
 } catch(error) { document.getElementById('result').textContent = 'FAIL: '+error.message; document.body.dataset.result = 'fail'; }
 </script></body></html>

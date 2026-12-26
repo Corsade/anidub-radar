@@ -17,7 +17,7 @@ Use the **Dark mode** button in the header to switch themes. The site follows yo
 - Navigate weeks with Previous, Next, or Today. Search titles within the displayed week and active filter.
 - Switch between poster cards and a compact agenda (saved on this device). Compact mode hides posters and skips poster lookups.
 - Dates explicitly marked projected by the feed get a separate **Projected** badge. An unmarked date is not a guarantee of release.
-- Import an uncompressed MyAnimeList XML export to unlock Watching, Plan to Watch, and Not in my list. Matching uses numeric MAL IDs, never titles. Unknown totals appear as `?`.
+- Import an uncompressed MyAnimeList XML export to unlock Watching, Plan to Watch, and Not in my list. List matching uses numeric MAL IDs, never titles. Unknown totals appear as `?`.
 - Not in my list means a known MAL ID absent from the entire import; completed, dropped, and on-hold anime remain in your list.
 - The match summary counts distinct anime across **all dates in the loaded feed**, not just the displayed week.
 - **Next for me** finds the first event dated today or later for Watching or Plan to Watch, switches to its week and status filter, clears search, and highlights it. It does not infer release times or whether an episode has already aired today. If none exists, it explains the feed's limited coverage.
@@ -26,13 +26,23 @@ Use the **Dark mode** button in the header to switch themes. The site follows yo
 
 XML is parsed locally and never uploaded, logged, or stored. By default the imported list lives only in this tab. **Remember on this device** is opt-in and stores only numeric IDs, statuses, and watched/total episode counts in this browser's localStorage (`anidub:list:v1`). It does not store XML, account details, or titles. Unchecking Remember deletes the saved copy while retaining the current tab's list. **Clear list & delete saved data** removes both. Storage failures are reported; the tab can still be used without persistence. Other open tabs keep their in-memory list until cleared or closed.
 
-Do not commit personal XML exports. The repository ignores XML and compressed XML files. Poster lookups use IDs from the public calendar, never XML-only entries or watch progress.
+Do not commit personal XML exports. The repository ignores XML and compressed XML files. Online lookups use IDs and titles from the public calendar, never XML-only entries or watch progress.
 
 ## Posters
 
 The AniList-inspired layout batch-loads poster artwork for the displayed week via [AniList](https://anilist.co/) (`Page { media(idMal_in: ...) }`, up to 50 public calendar MAL IDs per request, preferring `coverImage.large`), with MyAnimeList via the [Jikan API](https://docs.api.jikan.moe/) (`GET /v4/anime/{malId}`) as fallback when AniList misses an ID or is unreachable. It does not imply affiliation with AniList or MAL.
 
 Successful poster URLs are cached for seven days in localStorage (`anidub:posters:v1`), capped at 500 entries; blocked storage falls back to memory. These are public artwork URLs, separate from saved personal data. Failed images get placeholders; **Retry posters** clears failed lookups and tries again while retaining the request rate limit. Images still require access to the external CDN.
+
+## Missing MAL IDs
+
+The feed stopped supplying MAL links on December 11, 2026. Posters and list matching both need those IDs, so the app restores them in this order:
+
+1. An ID in the live feed always wins.
+2. `title-ids.js` maps 372 calendar titles to the IDs the feed itself published between August 28 and December 10, 2026.
+3. Remaining titles are searched on AniList, up to 10 per request. A result counts only if a title or synonym is identical (ignoring case and punctuation), it points to a single anime, and that anime started within five years of the episode. Anything else stays unmatched rather than risk a wrong poster.
+
+Found IDs are cached for 90 days and misses for one day in localStorage (`anidub:title-ids:v1`). **Retry posters** also retries misses. Only public calendar titles are sent. Lookups also run in compact mode, because list matching needs the IDs.
 
 ## Feed behavior
 
@@ -63,6 +73,8 @@ Theme checks: `python tests/theme_checks.py` verifies system preference, theme s
 
 ## Poster batching and fallback
 
-Poster artwork is batch-fetched from AniList using exact numeric MAL IDs (`Page(perPage: 50) { media(idMal_in: ...) }`), never matching by title. If AniList fails or misses an ID, the app falls back to Jikan’s poster URL. Artwork URLs are cached for seven days, and a working cached poster stays visible during upstream outages. AniList batch requests are paced at least 2.1 seconds apart and respect a rate-limit cooldown. Both services receive only public calendar IDs. If neither source provides a usable image, the placeholder and retry control remain available.
+Poster artwork is batch-fetched from AniList using exact numeric MAL IDs (`Page(perPage: 50) { media(idMal_in: ...) }`). If AniList fails or misses an ID, the app falls back to Jikan’s poster URL. Artwork URLs are cached for seven days, and a working cached poster stays visible during upstream outages. AniList batch requests are paced at least 2.1 seconds apart and respect a rate-limit cooldown. Both services receive only public calendar data. If neither source provides a usable image, the placeholder and retry control remain available.
+
+Run `python tests/title_checks.py` for a feed without MAL IDs: known titles, exact AniList matches, rejected near matches, caching, outages, and list matching.
 
 Run `python tests/fallback_checks.py` for mocked upstream failures, exact-ID validation, cached fallback reuse, and selective retry. On September 30, 2026, real fallback images for MAL IDs 61607, 60153, 50607, and 64340 were verified in Edge; Jikan returned 504 for all four at the time.
